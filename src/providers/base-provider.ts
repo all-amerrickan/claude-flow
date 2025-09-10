@@ -4,6 +4,7 @@
  */
 
 import { EventEmitter } from 'events';
+import { createHash } from 'node:crypto';
 import { ILogger } from '../core/logger.js';
 import { circuitBreaker, CircuitBreaker } from '../utils/helpers.js';
 import {
@@ -50,6 +51,7 @@ export abstract class BaseProvider extends EventEmitter implements ILLMProvider 
   protected totalTokens = 0;
   protected totalCost = 0;
   protected requestMetrics: Map<string, any> = new Map();
+  private requestCache = new Map<string, LLMResponse>();
   
   public config: LLMProviderConfig;
 
@@ -69,6 +71,16 @@ export abstract class BaseProvider extends EventEmitter implements ILLMProvider 
     if (this.config.enableCaching) {
       this.startHealthChecks();
     }
+  }
+
+  /**
+   * Generates a stable cache key for a request
+   */
+  private getRequestCacheKey(request: LLMRequest): string {
+    const { messages, model, temperature, maxTokens, topP, topK } = request;
+    const keyObject = { messages, model, temperature, maxTokens, topP, topK };
+    const keyString = JSON.stringify(keyObject);
+    return createHash('sha256').update(keyString).digest('hex');
   }
 
   /**
@@ -127,12 +139,29 @@ export abstract class BaseProvider extends EventEmitter implements ILLMProvider 
    */
   async complete(request: LLMRequest): Promise<LLMResponse> {
     const startTime = Date.now();
+
+    // Check cache first
+    if (this.config.enableCaching) {
+      const cacheKey = this.getRequestCacheKey(request);
+      const cachedResponse = this.requestCache.get(cacheKey);
+      if (cachedResponse) {
+        this.logger.debug('Returning cached response', { cacheKey });
+        return cachedResponse;
+      }
+    }
     
     try {
       // Use circuit breaker
       const response = await this.circuitBreaker.execute(async () => {
         return await this.doComplete(request);
       });
+
+      // Store in cache if enabled
+      if (this.config.enableCaching) {
+        const cacheKey = this.getRequestCacheKey(request);
+        this.requestCache.set(cacheKey, response);
+        this.logger.debug('Stored response in cache', { cacheKey });
+      }
       
       // Track metrics
       const latency = Date.now() - startTime;
@@ -177,6 +206,23 @@ export abstract class BaseProvider extends EventEmitter implements ILLMProvider 
     const startTime = Date.now();
     let totalTokens = 0;
     let totalCost = 0;
+
+    // Check cache first
+    if (this.config.enableCaching) {
+      const cacheKey = this.getRequestCacheKey(request);
+      const cachedResponse = this.requestCache.get(cacheKey);
+      if (cachedResponse) {
+        this.logger.debug('Returning cached stream response', { cacheKey });
+        // Simulate a stream from the cached response
+        yield { type: 'content', delta: { content: cachedResponse.content } };
+        yield {
+          type: 'done',
+          usage: cachedResponse.usage,
+          cost: cachedResponse.cost,
+        };
+        return;
+      }
+    }
     
     try {
       // Check if streaming is supported
@@ -194,19 +240,39 @@ export abstract class BaseProvider extends EventEmitter implements ILLMProvider 
       const stream = await this.circuitBreaker.execute(async () => {
         return this.doStreamComplete(request);
       });
-      
-      // Process stream
+
+      // Process stream and aggregate for caching
+      let finalResponse: LLMResponse | undefined;
+      let accumulatedContent = '';
+
       for await (const event of stream) {
-        if (event.usage) {
+        if (event.type === 'content') {
+          accumulatedContent += event.delta.content;
+        } else if (event.type === 'done') {
           totalTokens = event.usage.totalTokens;
-        }
-        if (event.cost) {
           totalCost = event.cost.totalCost;
+
+          finalResponse = {
+            id: `cached-${Date.now()}`,
+            model: request.model,
+            provider: this.name,
+            content: accumulatedContent,
+            usage: event.usage,
+            cost: event.cost,
+            finishReason: 'stop', // Assume stop for cached streams
+          };
         }
         
         yield event;
       }
       
+      // Store in cache if enabled and stream completed successfully
+      if (this.config.enableCaching && finalResponse) {
+        const cacheKey = this.getRequestCacheKey(request);
+        this.requestCache.set(cacheKey, finalResponse);
+        this.logger.debug('Stored stream response in cache', { cacheKey });
+      }
+
       // Track metrics
       const latency = Date.now() - startTime;
       this.trackStreamRequest(request, totalTokens, totalCost, latency);

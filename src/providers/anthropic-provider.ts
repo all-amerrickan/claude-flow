@@ -5,6 +5,8 @@
 
 import { BaseProvider } from './base-provider.js';
 import { ClaudeAPIClient, ClaudeModel as AnthropicModel } from '../api/claude-client.js';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
   LLMProvider,
   LLMModel,
@@ -111,10 +113,44 @@ export class AnthropicProvider extends BaseProvider {
 
   protected async doComplete(request: LLMRequest): Promise<LLMResponse> {
     // Convert request to Claude format
-    const claudeMessages = request.messages.map((msg) => ({
-      role: msg.role === 'system' ? 'user' : msg.role as 'user' | 'assistant',
-      content: msg.role === 'system' ? `System: ${msg.content}` : msg.content,
-    }));
+    const claudeMessages = request.messages.map((msg) => {
+      if (typeof msg.content === 'string') {
+        return {
+          role: msg.role === 'system' ? 'user' : (msg.role as 'user' | 'assistant'),
+          content: msg.role === 'system' ? `System: ${msg.content}` : msg.content,
+        };
+      }
+
+      // Handle multimodal content
+      const content = msg.content.map((item) => {
+        if (item.type === 'text') {
+          return item;
+        }
+        if (item.type === 'image_url') {
+          const imagePath = item.image_url.url;
+          if (!fs.existsSync(imagePath)) {
+            throw new Error(`Image file not found: ${imagePath}`);
+          }
+          const imageData = fs.readFileSync(imagePath);
+          const base64Data = imageData.toString('base64');
+          const mediaType = this.getMediaType(imagePath);
+          return {
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: mediaType,
+              data: base64Data,
+            },
+          };
+        }
+        return item;
+      });
+
+      return {
+        role: msg.role as 'user' | 'assistant',
+        content,
+      };
+    });
 
     // Extract system message if present
     const systemMessage = request.messages.find((m) => m.role === 'system');
@@ -156,10 +192,44 @@ export class AnthropicProvider extends BaseProvider {
 
   protected async *doStreamComplete(request: LLMRequest): AsyncIterable<LLMStreamEvent> {
     // Convert request to Claude format
-    const claudeMessages = request.messages.map((msg) => ({
-      role: msg.role === 'system' ? 'user' : msg.role as 'user' | 'assistant',
-      content: msg.role === 'system' ? `System: ${msg.content}` : msg.content,
-    }));
+    const claudeMessages = request.messages.map((msg) => {
+      if (typeof msg.content === 'string') {
+        return {
+          role: msg.role === 'system' ? 'user' : (msg.role as 'user' | 'assistant'),
+          content: msg.role === 'system' ? `System: ${msg.content}` : msg.content,
+        };
+      }
+
+      // Handle multimodal content
+      const content = msg.content.map((item) => {
+        if (item.type === 'text') {
+          return item;
+        }
+        if (item.type === 'image_url') {
+          const imagePath = item.image_url.url;
+          if (!fs.existsSync(imagePath)) {
+            throw new Error(`Image file not found: ${imagePath}`);
+          }
+          const imageData = fs.readFileSync(imagePath);
+          const base64Data = imageData.toString('base64');
+          const mediaType = this.getMediaType(imagePath);
+          return {
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: mediaType,
+              data: base64Data,
+            },
+          };
+        }
+        return item;
+      });
+
+      return {
+        role: msg.role as 'user' | 'assistant',
+        content,
+      };
+    });
 
     const systemMessage = request.messages.find((m) => m.role === 'system');
     
@@ -174,10 +244,13 @@ export class AnthropicProvider extends BaseProvider {
 
     let accumulatedContent = '';
     let totalTokens = 0;
+    let promptTokens = 0; // Initialize promptTokens
 
     // Process stream events
     for await (const event of stream) {
-      if (event.type === 'content_block_delta' && event.delta?.text) {
+      if (event.type === 'message_start' && event.message?.usage?.input_tokens) {
+        promptTokens = event.message.usage.input_tokens;
+      } else if (event.type === 'content_block_delta' && event.delta?.text) {
         accumulatedContent += event.delta.text;
         yield {
           type: 'content',
@@ -192,8 +265,7 @@ export class AnthropicProvider extends BaseProvider {
         const model = request.model || this.config.model;
         const pricing = this.capabilities.pricing![model];
         
-        // Estimate prompt tokens (rough approximation)
-        const promptTokens = this.estimateTokens(JSON.stringify(request.messages));
+        // Use accurate prompt tokens
         const completionTokens = totalTokens;
         
         const promptCost = (promptTokens / 1000) * pricing.promptCostPer1k;
@@ -278,5 +350,23 @@ export class AnthropicProvider extends BaseProvider {
   destroy(): void {
     super.destroy();
     this.claudeClient?.destroy();
+  }
+
+  private getMediaType(imagePath: string): string {
+    const extension = path.extname(imagePath).toLowerCase();
+    switch (extension) {
+      case '.jpg':
+      case '.jpeg':
+        return 'image/jpeg';
+      case '.png':
+        return 'image/png';
+      case '.gif':
+        return 'image/gif';
+      case '.webp':
+        return 'image/webp';
+      default:
+        // Default to a common type, or throw an error
+        return 'image/jpeg';
+    }
   }
 }

@@ -7,6 +7,7 @@ import { createServer, Server } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import cors from 'cors';
 import helmet from 'helmet';
+import multer from 'multer';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ITransport, RequestHandler, NotificationHandler } from './base.js';
@@ -192,6 +193,19 @@ export class HttpTransport implements ITransport {
     // MCP JSON-RPC endpoint
     this.app.post('/rpc', async (req, res) => {
       await this.handleJsonRpcRequest(req, res);
+    });
+
+    // Image upload endpoint
+    const upload = multer({ dest: 'uploads/' });
+    this.app.post('/upload/image', upload.single('image'), (req, res) => {
+      if (!req.file) {
+        return res.status(400).json({ error: 'No image file uploaded.' });
+      }
+      this.logger.info('Image uploaded successfully', { file: req.file });
+      res.json({
+        message: 'Image uploaded successfully',
+        filePath: req.file.path,
+      });
     });
 
     // Handle preflight requests

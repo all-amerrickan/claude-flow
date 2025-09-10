@@ -46,7 +46,51 @@ async function enhanceToolWithAgentTypes(tool: MCPTool): Promise<MCPTool> {
  * Create all Claude-Flow specific MCP tools
  */
 export async function createClaudeFlowTools(logger: ILogger): Promise<MCPTool[]> {
+  const webSearchTool: MCPTool = {
+    name: 'web/search',
+    description: 'Performs a web search and returns a list of results.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'The search query.' },
+        num_results: { type: 'number', description: 'The number of results to return.' },
+      },
+      required: ['query'],
+    },
+    handler: async (input: { query: string; num_results?: number }) => {
+      logger.info('Executing web/search tool', { input });
+
+      // Mocked implementation
+      const mockResults = [
+        {
+          title: `Result 1 for "${input.query}"`,
+          url: `https://example.com/search?q=${encodeURIComponent(input.query)}&result=1`,
+          snippet: `This is the first mock search result snippet for the query: ${input.query}.`,
+        },
+        {
+          title: `Result 2 for "${input.query}"`,
+          url: `https://example.com/search?q=${encodeURIComponent(input.query)}&result=2`,
+          snippet: `This is the second mock search result snippet.`,
+        },
+        {
+            title: `Result 3 for "${input.query}"`,
+            url: `https://example.com/search?q=${encodeURIComponent(input.query)}&result=3`,
+            snippet: `This is the third mock search result snippet.`,
+        }
+      ];
+
+      const numResults = input.num_results || 3;
+
+      return {
+        results: mockResults.slice(0, numResults),
+      };
+    },
+  };
+
   const tools = [
+    // Web search tool
+    webSearchTool,
+
     // Agent management tools
     createSpawnAgentTool(logger),
     createListAgentsTool(logger),
